@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate tag and plugin files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') {
+            throw "Release tag must be vX.Y.Z, got '$tag'."
+          }
+          $version = $Matches[1]
+
+          $main = 'plugin/达芬奇片段上色.py'
+          $required = @(
+            'plugin/安装.bat',
+            'plugin/install.ps1',
+            'plugin/卸载.bat',
+            'plugin/uninstall.ps1',
+            'plugin/ResolveColorToolSupport/export_batch.py',
+            'plugin/ResolveColorToolSupport/subtitle_worker.py',
+            'plugin/ResolveColorToolSupport/check.png',
+            $main,
+            'plugin/ResolveColorToolSupport/update.ps1'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Missing required file: $file"
+            }
+          }
+
+          $source = Get-Content -LiteralPath $main -Raw -Encoding utf8
+          $match = [regex]::Match($source, '(?m)^PLUGIN_VERSION\s*=\s*"([^"]+)"\s*$')
+          if (-not $match.Success) {
+            throw "PLUGIN_VERSION not found in $main."
+          }
+          $pluginVersion = $match.Groups[1].Value
+          if ($pluginVersion -ne $version) {
+            throw "Tag $tag does not match PLUGIN_VERSION '$pluginVersion' in $main."
+          }
+          Write-Output "Version verified: $tag"
+
+      - name: Check Python syntax
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          @'
+          import pathlib
+
+          files = sorted(pathlib.Path("plugin").rglob("*.py"))
+          if not files:
+              raise SystemExit("No Python files found under plugin")
+          for path in files:
+              compile(path.read_bytes(), str(path), "exec")
+          print(f"Python syntax OK: {len(files)} file(s)")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $plugin = Join-Path $env:GITHUB_WORKSPACE 'plugin'
+          $zip = Join-Path $env:GITHUB_WORKSPACE "davinci1to4-$tag.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $plugin,
+            $zip,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false,
+            [System.Text.Encoding]::UTF8
+          )
+          Write-Output "Created $zip"
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $zip = Join-Path $env:GITHUB_WORKSPACE "davinci1to4-$tag.zip"
+          gh release create $tag $zip --verify-tag --generate-notes --title $tag
