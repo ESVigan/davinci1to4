@@ -88,6 +88,25 @@ jobs:
           )
           Write-Output "Created $zip"
 
+      - name: Build single-file installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $plugin = Join-Path $env:GITHUB_WORKSPACE 'plugin'
+          $exe = Join-Path $env:GITHUB_WORKSPACE "davinci1to4-Setup-$tag.exe"
+          $compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $resources = @(
+            "/resource:$(Join-Path $plugin '达芬奇片段上色.py'),达芬奇片段上色.py",
+            "/resource:$(Join-Path $plugin 'ResolveColorToolSupport\update.ps1'),update.ps1",
+            "/resource:$(Join-Path $plugin 'ResolveColorToolSupport\subtitle_worker.py'),subtitle_worker.py",
+            "/resource:$(Join-Path $plugin 'ResolveColorToolSupport\export_batch.py'),export_batch.py",
+            "/resource:$(Join-Path $plugin 'ResolveColorToolSupport\check.png'),check.png"
+          )
+          & $compiler /nologo /codepage:65001 /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/out:$exe" @resources (Join-Path $env:GITHUB_WORKSPACE 'Setup.cs')
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+          Write-Output "Created $exe"
+
       - name: Create GitHub Release
         shell: pwsh
         env:
@@ -96,4 +115,5 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
           $zip = Join-Path $env:GITHUB_WORKSPACE "davinci1to4-$tag.zip"
-          gh release create $tag $zip --verify-tag --generate-notes --title $tag
+          $exe = Join-Path $env:GITHUB_WORKSPACE "davinci1to4-Setup-$tag.exe"
+          gh release create $tag $zip $exe --verify-tag --generate-notes --title $tag

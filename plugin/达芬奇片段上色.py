@@ -9,6 +9,7 @@ Open from Workspace > Workflow Integrations after restarting Resolve Studio.
 import json
 import os
 import subprocess
+import sys
 import time
 import traceback
 import uuid
@@ -20,10 +21,51 @@ except Exception:
 SUPPORT_DIR = os.path.join(SCRIPT_DIR, "ResolveColorToolSupport")
 EXPORT_HELPER = os.path.join(SUPPORT_DIR, "export_batch.py")
 SUBTITLE_HELPER = os.path.join(SUPPORT_DIR, "subtitle_worker.py")
-RESOLVE_PYTHON = os.path.join(
-    os.environ.get("ProgramFiles", r"C:\Program Files"),
-    "Blackmagic Design", "DaVinci Resolve", "ResolvePython", "ResolvePython.exe",
-)
+def resolve_runtime():
+    # Resolve hosts the panel in-process. sys.executable may instead identify
+    # the embedded interpreter, so query the Unicode process path first.
+    paths = []
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetModuleFileNameW(None, buf, len(buf))
+        if 0 < size < len(buf):
+            paths.append(buf.value)
+    except (ImportError, AttributeError, OSError):
+        pass
+    paths.append(sys.executable)
+    root = None
+    for path in paths:
+        if not path or not os.path.isabs(path):
+            continue
+        name = os.path.basename(path).lower()
+        if name == 'resolve.exe':
+            root = os.path.dirname(path)
+            break
+        if name == 'resolvepython.exe':
+            root = os.path.dirname(os.path.dirname(path))
+            break
+    if not root:
+        root = os.path.join(os.environ.get('ProgramFiles', r'C:\Program Files'),
+                            'Blackmagic Design', 'DaVinci Resolve')
+    python = os.path.join(root, 'ResolvePython', 'ResolvePython.exe')
+    lib = os.path.join(root, 'fusionscript.dll')
+    for file in (python, lib):
+        if not os.path.isfile(file):
+            raise RuntimeError('找不到达芬奇组件，请检查安装目录：' + file)
+    env = os.environ.copy()
+    env['RESOLVE_SCRIPT_LIB'] = lib
+    env['PATH'] = root + os.pathsep + env.get('PATH', '')
+    return python, env
+
+
+def launch_worker(helper, job_file):
+    python, env = resolve_runtime()
+    return subprocess.Popen([python, helper, job_file], cwd=SUPPORT_DIR, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
 APPDATA = os.environ.get("APPDATA") or os.path.expanduser("~")
 USER_DIR = os.path.join(APPDATA, "Blackmagic Design", "DaVinci Resolve", "Support", "ResolveColorTool")
 LABELS_FILE = os.path.join(USER_DIR, "labels.json")
@@ -218,11 +260,11 @@ def tab_button_style(active):
     if active:
         return (
             "background-color: #181818; color: #f0f0f0; border: none; "
-            "border-bottom: 2px solid %s; padding: 9px 30px; font-weight: 700;" % ACCENT
+            "border-bottom: 2px solid %s; padding: 9px 4px; font-weight: 700;" % ACCENT
         )
     return (
         "background-color: transparent; color: #8a8a8a; border: none; "
-        "border-bottom: 2px solid #2c2c2c; padding: 9px 30px;"
+        "border-bottom: 2px solid #2c2c2c; padding: 9px 4px;"
     )
 
 
@@ -407,7 +449,7 @@ def make_variant_checkbox(key, text):
 out_row = ui.HGroup({"Weight": 0, "Spacing": 8}, [
     ui.LineEdit({"ID": "out_dir", "Text": state["outDir"], "Font": font_small,
                  "StyleSheet": line_style(), "Weight": 1}),
-    ui.Button({"ID": "browse_out", "Text": "浏览…", "Font": font_small,
+    ui.Button({"ID": "browse_out", "Text": "选择文件夹…", "Font": font_small,
                "StyleSheet": control_button_style(), "Weight": 0}),
 ])
 target_card = ui.VGroup({"ID": "target_card", "Weight": 0, "Spacing": 6,
@@ -608,24 +650,24 @@ subtitle_page = ui.VGroup({"ID": "subtitle_page", "Weight": 1, "Spacing": 10}, [
               "StyleSheet": "color: #9f9f9f; background: transparent;"}),
 ])
 
-PLUGIN_VERSION = "1.2.1"
+PLUGIN_VERSION = "1.2.4"
 
 
 def make_tabs(active):
     return ui.HGroup({"Weight": 0, "Spacing": 0}, [
         ui.Button({"ID": "tab_export", "Text": "批量导出", "Checkable": True,
                    "Checked": active == "export", "Font": font_section,
-                   "StyleSheet": tab_button_style(active == "export"), "Weight": 1}),
+                   "StyleSheet": tab_button_style(active == "export"), "Weight": 2}),
         ui.Button({"ID": "tab_color", "Text": "标签上色", "Checkable": True,
                    "Checked": active == "color", "Font": font_section,
-                   "StyleSheet": tab_button_style(active == "color"), "Weight": 1}),
+                   "StyleSheet": tab_button_style(active == "color"), "Weight": 2}),
         ui.Button({"ID": "tab_subtitle", "Text": "字幕整理", "Checkable": True,
                    "Checked": active == "subtitle", "Font": font_section,
-                   "StyleSheet": tab_button_style(active == "subtitle"), "Weight": 1}),
+                   "StyleSheet": tab_button_style(active == "subtitle"), "Weight": 2}),
         ui.Button({"ID": "plugin_version", "Text": "v" + PLUGIN_VERSION,
                   "ToolTip": "检查 GitHub 更新",
-                  "Font": font_small, "Weight": 0,
-                  "StyleSheet": "color: #999999; padding: 0 8px; background: transparent;"}),
+                  "Font": font_small, "Weight": 1,
+                  "StyleSheet": "color: #aaa; padding: 0; background: transparent; border: none; border-bottom: 2px solid #2c2c2c;"}),
     ])
 
 
@@ -1166,12 +1208,8 @@ def start_export(ev=None):
                 os.remove(CANCEL_FILE)
         except Exception:
             pass
-        python_path = RESOLVE_PYTHON if os.path.isfile(RESOLVE_PYTHON) else sys.executable
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            subprocess.Popen([python_path, EXPORT_HELPER, JOB_FILE], cwd=SUPPORT_DIR,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, creationflags=flags)
+            launch_worker(EXPORT_HELPER, JOB_FILE)
         except Exception as exc:
             job["state"] = "failed"
             job["error"] = "无法启动导出进程：" + str(exc)
@@ -1202,13 +1240,14 @@ def cancel_export(ev=None):
 
 def browse_output(ev=None):
     try:
-        picked = fusion.RequestFile()
+        picked = fusion.RequestDir()
         if picked:
             path = str(picked)
-            folder = path if os.path.isdir(path) else os.path.dirname(path)
-            if folder:
-                win.Find("out_dir").Text = folder
-                state["outDir"] = folder
+            if os.path.isdir(path):
+                win.Find("out_dir").Text = path
+                state["outDir"] = path
+                save_settings()
+                refresh_subtitle_output_info()
     except Exception:
         log("browse output failed: " + traceback.format_exc())
 
@@ -1444,17 +1483,11 @@ def start_subtitle_scan(ev=None):
         except Exception:
             pass
         set_subtitle_status("正在整理字幕…")
-        python_path = RESOLVE_PYTHON if os.path.isfile(RESOLVE_PYTHON) else sys.executable
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen(
-            [python_path, SUBTITLE_HELPER, SUBTITLE_JOB_FILE], cwd=SUPPORT_DIR,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=flags,
-        )
-    except Exception:
+        launch_worker(SUBTITLE_HELPER, SUBTITLE_JOB_FILE)
+    except Exception as exc:
         state["subtitleScanning"] = False
         log("start subtitle scan failed: " + traceback.format_exc())
-        set_subtitle_status("启动字幕整理失败，详情见日志")
+        set_subtitle_status("启动字幕整理失败：" + str(exc))
         try:
             win.Find("subtitle_scan").Enabled = True
         except Exception:
@@ -1463,25 +1496,31 @@ def start_subtitle_scan(ev=None):
 
 # ---------------- page switching / window events ----------------
 def switch_page(page):
-    state["page"] = page
+    windows = {"export": win_export, "color": win_color, "subtitle": win_subtitle}
+    current = windows[state["page"]]
+    target = windows[page]
     try:
-        if page == "color":
-            win_export.Hide()
-            win_subtitle.Hide()
-            win_color.Show()
-            win_color.Raise()
-        elif page == "subtitle":
-            win_export.Hide()
-            win_color.Hide()
-            win_subtitle.Show()
-            win_subtitle.Raise()
+        current.Find("tab_" + page).Checked = False
+        current.Find("tab_" + state["page"]).Checked = True
+        if target is current:
+            return
+        # Resolve returns a one-based mapping on Windows. Preserve negative
+        # monitor coordinates and the actual user-resized client dimensions.
+        rect = current.Geometry
+        if isinstance(rect, dict):
+            start = 0 if 0 in rect else 1
+            bounds = [rect[i] for i in range(start, start + 4)]
         else:
-            win_color.Hide()
-            win_subtitle.Hide()
-            win_export.Show()
-            win_export.Raise()
+            bounds = list(rect)
+        if len(bounds) != 4 or min(bounds[2:]) <= 0:
+            raise ValueError("无效窗口尺寸")
+        target.Geometry = bounds
+        target.Show()
+        state["page"] = page
+        current.Hide()
     except Exception:
         log("switch page failed: " + traceback.format_exc())
+        return
     if page == "color":
         refresh_selection_info()
     elif page == "subtitle":
@@ -1528,8 +1567,8 @@ def update_label(text, tip):
     for window in (win_export, win_color, win_subtitle):
         try:
             button = window.Find("plugin_version")
-            button.Text = "v" + PLUGIN_VERSION + text
-            button.ToolTip = tip
+            button.Text = text or ("v" + PLUGIN_VERSION)
+            button.ToolTip = "当前版本 v" + PLUGIN_VERSION + "\n" + tip
         except Exception:
             log(traceback.format_exc())
 
@@ -1551,10 +1590,10 @@ def check_update(ev=None, manual=True):
         update_state["process"] = subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if manual:
-            update_label(" · 下载中" if version else " · 检查中", "请稍候")
+            update_label("下载中" if version else "检查中", "请稍候")
     except Exception:
         log(traceback.format_exc())
-        update_label(" · 重试" if manual else "", "无法启动更新助手，点击重试")
+        update_label("重试" if manual else "", "无法启动更新助手，点击重试")
 
 
 def poll_update():
@@ -1570,15 +1609,15 @@ def poll_update():
         status = result["state"]
         if status == "available":
             update_state["version"] = str(result["version"])
-            update_label(" · 下载 " + update_state["version"], "点击下载并校验新版安装包")
+            update_label("下载新版", "点击下载并校验 v" + update_state["version"])
         elif status == "downloaded":
-            update_label(" · 已下载", "解压后退出达芬奇，运行安装.bat：" + result["path"])
+            update_label("已下载", "解压后退出达芬奇，运行安装.bat：" + result["path"])
         elif status == "current":
-            update_label(" · 最新" if update_state["manual"] else "", "已是最新版本，点击重新检查")
+            update_label("", "已是最新版本，点击重新检查")
         else:
             raise RuntimeError(result.get("message") or "检查失败")
     except Exception as exc:
-        update_label(" · 重试" if update_state["manual"] else "", str(exc) + "，点击重试")
+        update_label("重试" if update_state["manual"] else "", str(exc) + "，点击重试")
 
 
 bind("plugin_version", "Clicked", check_update)
@@ -1654,7 +1693,7 @@ while not state.get("closed"):
     refresh_export_from_file()
     refresh_subtitle_from_file()
     poll_update()
-    time.sleep(0.22)
+    time.sleep(0.04)
 _active = load_json(ACTIVE_WINDOWS_FILE, {}) or {}
 if isinstance(_active, dict) and _active.get("export") == WIN_ID:
     try:
