@@ -21,6 +21,33 @@ except Exception:
 SUPPORT_DIR = os.path.join(SCRIPT_DIR, "ResolveColorToolSupport")
 EXPORT_HELPER = os.path.join(SUPPORT_DIR, "export_batch.py")
 SUBTITLE_HELPER = os.path.join(SUPPORT_DIR, "subtitle_worker.py")
+def loaded_script_library_paths():
+    """Return the actual fusionscript.dll already loaded in this process."""
+    found = []
+    try:
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        handle = kernel.GetCurrentProcess()
+        modules = (ctypes.c_void_p * 4096)()
+        needed = ctypes.c_ulong()
+        if not psapi.EnumProcessModules(ctypes.c_void_p(handle), modules,
+                                        ctypes.sizeof(modules), ctypes.byref(needed)):
+            return found
+        count = min(4096, needed.value // ctypes.sizeof(ctypes.c_void_p))
+        for index in range(count):
+            buf = ctypes.create_unicode_buffer(32768)
+            if psapi.GetModuleFileNameExW(ctypes.c_void_p(handle),
+                                          ctypes.c_void_p(modules[index]),
+                                          buf, len(buf)):
+                if os.path.basename(buf.value).lower() == 'fusionscript.dll':
+                    found.append(buf.value)
+    except (AttributeError, ImportError, OSError, ValueError):
+        pass
+    return found
+
+
 def candidate_roots(paths):
     roots = []
     for path in paths:
@@ -32,6 +59,8 @@ def candidate_roots(paths):
         elif name == 'resolvepython.exe':
             root = os.path.dirname(os.path.dirname(path))
         elif name == 'fusionscript.dll':
+            root = os.path.dirname(path)
+        elif name == 'fuscript.exe':
             root = os.path.dirname(path)
         else:
             continue
@@ -45,8 +74,10 @@ def candidate_roots(paths):
 
 def resolve_runtime():
     paths = []
-    # The loaded scripting library is the strongest source on custom installs:
-    # it is the actual DLL this Resolve process is using.
+    # In the Workflow Integration host sys.modules entries can be named
+    # "built-in" (and sys.executable is fuscript.exe), so ask Windows for the
+    # module that is actually loaded in this process first.
+    paths.extend(loaded_script_library_paths())
     for module_name in ('fusionscript', 'DaVinciResolveScript'):
         module = sys.modules.get(module_name)
         path = getattr(module, '__file__', None)
@@ -675,7 +706,7 @@ subtitle_page = ui.VGroup({"ID": "subtitle_page", "Weight": 1, "Spacing": 10}, [
               "StyleSheet": "color: #9f9f9f; background: transparent;"}),
 ])
 
-PLUGIN_VERSION = "1.2.5"
+PLUGIN_VERSION = "1.2.6"
 
 
 def make_tabs(active):
