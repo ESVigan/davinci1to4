@@ -706,7 +706,7 @@ subtitle_page = ui.VGroup({"ID": "subtitle_page", "Weight": 1, "Spacing": 10}, [
               "StyleSheet": "color: #9f9f9f; background: transparent;"}),
 ])
 
-PLUGIN_VERSION = "1.2.6"
+PLUGIN_VERSION = "1.3.0"
 
 
 def make_tabs(active):
@@ -1615,7 +1615,7 @@ def bind(control, event, callback):
             pass
 
 
-update_state = {"process": None, "version": "", "manual": False}
+update_state = {"process": None, "version": "", "manual": False, "installer": "", "updating": False}
 update_file = os.path.join(USER_DIR, "update-" + _INSTANCE_SUFFIX + ".json")
 
 
@@ -1638,15 +1638,12 @@ def check_update(ev=None, manual=True):
         args = [os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                 os.path.join(SUPPORT_DIR, "update.ps1"), "-CurrentVersion", PLUGIN_VERSION,
-                "-ResultPath", update_file]
-        version = update_state["version"] if manual else ""
-        if version:
-            args.extend(["-DownloadVersion", version])
+                "-ResultPath", update_file, "-AutoDownload"]
         update_state["manual"] = manual
         update_state["process"] = subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if manual:
-            update_label("下载中" if version else "检查中", "请稍候")
+            update_label("检查中", "正在检查并准备最新版")
     except Exception:
         log(traceback.format_exc())
         update_label("重试" if manual else "", "无法启动更新助手，点击重试")
@@ -1657,7 +1654,6 @@ def poll_update():
     if proc is None or proc.poll() is None:
         return
     update_state["process"] = None
-    update_state["version"] = ""
     try:
         with open(update_file, encoding="utf-8-sig") as handle:
             result = json.load(handle)
@@ -1665,10 +1661,15 @@ def poll_update():
         status = result["state"]
         if status == "available":
             update_state["version"] = str(result["version"])
+            update_state["installer"] = ""
             update_label("下载新版", "点击下载并校验 v" + update_state["version"])
         elif status == "downloaded":
-            update_label("已下载", "解压后退出达芬奇，运行安装.bat：" + result["path"])
+            update_state["installer"] = str(result["path"])
+            update_state["version"] = str(result["version"])
+            update_label("立即更新", "已下载并校验 v%s，点击自动更新" % update_state["version"])
         elif status == "current":
+            update_state["installer"] = ""
+            update_state["version"] = ""
             update_label("", "已是最新版本，点击重新检查")
         else:
             raise RuntimeError(result.get("message") or "检查失败")
@@ -1676,7 +1677,63 @@ def poll_update():
         update_label("重试" if update_state["manual"] else "", str(exc) + "，点击重试")
 
 
-bind("plugin_version", "Clicked", check_update)
+def update_message(text, flags):
+    try:
+        import ctypes
+        return ctypes.windll.user32.MessageBoxW(None, text, "达芬奇片段上色 · 更新", flags)
+    except Exception:
+        log("update message failed: " + traceback.format_exc())
+        return 0
+
+
+def install_update(ev=None):
+    if update_state.get("updating"):
+        return
+    installer = (update_state.get("installer") or "").strip()
+    version = update_state.get("version") or ""
+    if not installer or not os.path.isfile(installer):
+        update_state["installer"] = ""
+        update_label("", "更新安装包不存在，点击重新检查")
+        return
+    project = get_project()
+    job = load_json(JOB_FILE, {}) or {}
+    subjob = load_json(SUBTITLE_JOB_FILE, {}) or {}
+    if not project or project.IsRenderingInProgress() or job.get("state") == "running" or subjob.get("state") == "running":
+        update_message("当前有渲染或后台任务正在进行，请先完成或取消，再更新。", 0x30)
+        return
+    if update_message("发现新版本 v%s。\n\n更新将保存当前工程、关闭并重启达芬奇。\n是否现在更新？" % version,
+                      0x04 | 0x20 | 0x100) != 6:
+        return
+    try:
+        if not project.GetProjectManager().SaveProject():
+            raise RuntimeError("当前工程保存失败，已取消更新")
+        python, _env = resolve_runtime()
+        resolve_exe = os.path.join(os.path.dirname(os.path.dirname(python)), "Resolve.exe")
+        if not os.path.isfile(resolve_exe):
+            raise RuntimeError("找不到 Resolve.exe：" + resolve_exe)
+        update_state["updating"] = True
+        update_label("更新中", "正在退出达芬奇并安装 v" + version)
+        proc = subprocess.Popen([installer, "/auto", "/restart", "/resolve=" + resolve_exe],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.35)
+        if not resolve.Quit():
+            proc.terminate()
+            raise RuntimeError("达芬奇无法退出，已取消更新")
+    except Exception as exc:
+        update_state["updating"] = False
+        update_label("立即更新" if installer and os.path.isfile(installer) else "", str(exc))
+        update_message(str(exc), 0x30)
+
+
+def on_version_click(ev=None):
+    if update_state.get("installer"):
+        install_update()
+    else:
+        check_update(manual=True)
+
+
+bind("plugin_version", "Clicked", on_version_click)
 bind("tab_export", "Clicked", lambda ev=None: switch_page("export"))
 bind("tab_color", "Clicked", lambda ev=None: switch_page("color"))
 bind("tab_subtitle", "Clicked", lambda ev=None: switch_page("subtitle"))

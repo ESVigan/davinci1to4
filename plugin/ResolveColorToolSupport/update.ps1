@@ -4,17 +4,17 @@
     达芬奇片段上色（原生版）更新检查 / 下载脚本（Windows PowerShell 5.1，UTF-8 带 BOM）
 
 .DESCRIPTION
-    从 GitHub 发布页检查最新正式版，可选下载指定版本。
+    从 GitHub 发布页检查最新正式版，自动下载最新安装程序。
     - 数据源：https://api.github.com/repos/ESVigan/davinci1to4/releases/latest
     - 仅当「目标版本 比 当前版本 新」且「目标版本 等于 最新正式版」时才下载，
       防止降级或下载非最新版本。
-    - 固定资产：davinci1to4-v<版本>.zip
+    - 固定资产：davinci1to4-Setup-v<版本>.exe
     - 下载后用 GitHub 提供的 sha256 digest 校验，校验通过才保留。
-    - 保存到用户「下载」目录下的独立目录，并用资源管理器打开该目录。
+    - 保存到用户本地更新缓存，不往「下载」目录堆旧版本。
     - 只下载、不解压、不运行下载内容。
 
 .PARAMETER CurrentVersion
-    当前已安装版本号，默认 1.2.1。
+    当前已安装版本号，默认 1.3.0。
 
 .PARAMETER ResultPath
     结果 JSON 的写入路径（原子写入，UTF-8 无 BOM）。
@@ -22,15 +22,18 @@
     state 取值：available（有新版未下载）/ current（已最新）/ failed（失败）/ downloaded（已下载）。
 
 .PARAMETER DownloadVersion
-    要下载的版本号。省略则只检查不下载；填写时需满足上面的守卫条件。
+    可选，指定下载版本；必须等于最新正式版。插件正常流程使用 AutoDownload，不传这个参数。
+
+.PARAMETER AutoDownload
+    发现新版本时自动下载最新正式版安装程序。
 
 .EXAMPLE
     .\update.ps1 -CurrentVersion 1.2.1 -ResultPath .\update-result.json
     只检查是否有新版本。
 
 .EXAMPLE
-    .\update.ps1 -CurrentVersion 1.2.1 -ResultPath .\update-result.json -DownloadVersion 1.2.1
-    若 1.2.1 是最新正式版则下载并校验。
+    .\update.ps1 -CurrentVersion 1.2.1 -ResultPath .\update-result.json -AutoDownload
+    发现新版就自动下载并校验。
 
 .NOTES
     退出码：0 = current / available / downloaded；1 = failed。
@@ -38,13 +41,16 @@
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string]$CurrentVersion = '1.2.1',
+    [string]$CurrentVersion = '1.3.0',
 
     [Parameter(Mandatory = $true)]
     [string]$ResultPath,
 
     [Parameter()]
-    [string]$DownloadVersion = ''
+    [string]$DownloadVersion = '',
+
+    [Parameter()]
+    [switch]$AutoDownload
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +65,8 @@ $ApiUrl = 'https://api.github.com/repos/ESVigan/davinci1to4/releases/latest'
 $ApiHeaders = @{
     'User-Agent' = 'davinci1to4-updater'
     'Accept'     = 'application/vnd.github+json'
+    'Cache-Control' = 'no-cache'
+    'Pragma'     = 'no-cache'
 }
 
 # 下载资产（zip / 边车校验文件）时只带 User-Agent，避免把 Accept 带给重定向后的对象存储
@@ -136,22 +144,23 @@ function Complete-Result([string]$State, [string]$Version, [string]$Message, [st
 }
 
 function Get-Release([string]$Url) {
+    $cache = [DateTime]::UtcNow.Ticks
     try {
-        return Invoke-RestMethod -Uri $Url -Headers $ApiHeaders -Method Get -UseBasicParsing -TimeoutSec 15
+        return Invoke-RestMethod -Uri ($Url + '?cache=' + $cache) -Headers $ApiHeaders -Method Get -UseBasicParsing -TimeoutSec 15
     } catch {
         # Shared networks often exhaust the anonymous API quota. The official
         # release page also exposes the tag and GitHub-generated asset digest.
         $base = 'https://github.com/ESVigan/davinci1to4/releases'
-        $page = Invoke-WebRequest -UseBasicParsing -Uri "$base/latest" -TimeoutSec 25
+        $page = Invoke-WebRequest -UseBasicParsing -Uri "$base/latest?cache=$cache" -Headers @{'Cache-Control'='no-cache'} -TimeoutSec 25
         $uri = $page.BaseResponse.ResponseUri
         if (!$uri) { $uri = $page.BaseResponse.RequestMessage.RequestUri }
-        if ($uri.AbsoluteUri -cnotmatch ('^' + [regex]::Escape($base) + '/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$')) { throw '发布地址异常' }
+        if ($uri.AbsolutePath -cnotmatch '^/ESVigan/davinci1to4/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw '发布地址异常' }
         $tag = $Matches[1]
-        $name = "davinci1to4-$tag.zip"
+        $name = "davinci1to4-Setup-$tag.exe"
         $link = "$base/download/$tag/$name"
         $assets = @()
-        if ($DownloadVersion) {
-            $html = (Invoke-WebRequest -UseBasicParsing -Uri "$base/expanded_assets/$tag" -TimeoutSec 25).Content
+        if ($DownloadVersion -or $AutoDownload) {
+            $html = (Invoke-WebRequest -UseBasicParsing -Uri "$base/expanded_assets/$tag?cache=$cache" -TimeoutSec 25).Content
             foreach ($row in ($html -split '</li>')) {
                 if ($row.Contains('href="' + ([uri]$link).AbsolutePath + '"') -and $row -match 'sha256:[a-f0-9]{64}') {
                     $assets = @(@{name=$name; browser_download_url=$link; digest=$Matches[0]})
@@ -198,12 +207,15 @@ try {
         Complete-Result 'current' $currentStr "已是最新版本（当前 $currentStr，官方最新 $latestStr）" '' 0
     }
 
-    # 有更新，但未指定下载版本：仅报告
+    # 有更新，但未指定下载版本：仅报告；自动模式直接下载最新正式版
     if ([string]::IsNullOrWhiteSpace($DownloadVersion)) {
-        Complete-Result 'available' $latestStr "发现新版本 $latestStr（当前 $currentStr）" '' 0
+        if (-not $AutoDownload) {
+            Complete-Result 'available' $latestStr "发现新版本 $latestStr（当前 $currentStr）" '' 0
+        }
+        $targetStr = $latestStr
+    } else {
+        $targetStr = Get-VersionString $DownloadVersion
     }
-
-    $targetStr = Get-VersionString $DownloadVersion
     if ($targetStr -eq '') {
         Complete-Result 'failed' $latestStr "无法解析目标版本号：$DownloadVersion" '' 1
     }
@@ -218,7 +230,7 @@ try {
     }
 
     # 固定资产名
-    $assetName = "davinci1to4-v$targetStr.zip"
+    $assetName = "davinci1to4-Setup-v$targetStr.exe"
     $asset = $null
     foreach ($a in @($release.assets)) {
         if ($a.name -eq $assetName) { $asset = $a; break }
@@ -237,37 +249,55 @@ try {
         throw "无法获取官方 sha256（资产 $assetName），终止下载"
     }
 
-    # 目标目录：用户「下载」目录下的独立目录
-    $downloads = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads'
-    $destDir = Join-Path $downloads ("达芬奇片段上色-v$targetStr")
+    # 目标目录：插件自己的更新缓存，避免 Downloads 中堆叠旧版本
+    $updatesRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) '达芬奇片段上色\updates'
+    $destDir = Join-Path $updatesRoot ("v$targetStr")
     if (-not (Test-Path -LiteralPath $destDir)) {
         New-Item -ItemType Directory -Path $destDir -Force | Out-Null
     }
 
-    $finalZip = Join-Path $destDir $assetName
-    $tmpZip = Join-Path $destDir ('.' + $assetName + '.' + [guid]::NewGuid().ToString('N') + '.part')
+    $finalExe = Join-Path $destDir $assetName
+    $tmpExe = Join-Path $destDir ('.' + $assetName + '.' + [guid]::NewGuid().ToString('N') + '.part')
 
-    try {
-        Download-File $asset.browser_download_url $tmpZip
-        $local = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpZip).Hash.ToLowerInvariant()
-        if ($local -ne $digest) {
-            throw "sha256 校验失败（期望 $digest，实际 $local）"
-        }
-        Move-Item -LiteralPath $tmpZip -Destination $finalZip -Force
-    } catch {
-        if (Test-Path -LiteralPath $tmpZip) {
-            Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
-        }
-        throw
+    function Get-SetupVersion([string]$Path) {
+        try {
+            $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+            return "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+        } catch { return '' }
     }
 
-    # 打开资源管理器定位到下载目录（不自动运行下载内容；
-    # 设置 DAVINCI1TO4_NO_EXPLORER=1 时跳过，供离线测试 / CI 使用）
-    if ($env:DAVINCI1TO4_NO_EXPLORER -ne '1') {
-        Start-Process explorer.exe -ArgumentList ('"{0}"' -f $destDir)
+    $reuse = $false
+    if (Test-Path -LiteralPath $finalExe) {
+        try {
+            $existing = (Get-FileHash -Algorithm SHA256 -LiteralPath $finalExe).Hash.ToLowerInvariant()
+            if ($existing -eq $digest -and (Get-SetupVersion $finalExe) -eq $targetStr) { $reuse = $true }
+        } catch { }
+    }
+    if (-not $reuse) {
+        try {
+            Download-File $asset.browser_download_url $tmpExe
+            $local = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpExe).Hash.ToLowerInvariant()
+            if ($local -ne $digest) {
+                throw "sha256 校验失败（期望 $digest，实际 $local）"
+            }
+            $actualVersion = Get-SetupVersion $tmpExe
+            if ($actualVersion -ne $targetStr) {
+                throw "安装包内部版本 $actualVersion 与最新正式版 $targetStr 不一致"
+            }
+            Move-Item -LiteralPath $tmpExe -Destination $finalExe -Force
+        } catch {
+            if (Test-Path -LiteralPath $tmpExe) {
+                Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        }
     }
 
-    Complete-Result 'downloaded' $targetStr "已下载并校验通过 $assetName，未自动运行" $finalZip 0
+    Get-ChildItem -LiteralPath $updatesRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne "v$targetStr" } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+    Complete-Result 'downloaded' $targetStr "最新版 $targetStr 已下载并校验通过，可立即更新" $finalExe 0
 }
 catch {
     $errMsg = $_.Exception.Message

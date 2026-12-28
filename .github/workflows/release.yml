@@ -52,6 +52,11 @@ jobs:
           if ($pluginVersion -ne $version) {
             throw "Tag $tag does not match PLUGIN_VERSION '$pluginVersion' in $main."
           }
+          $setup = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'Setup.cs') -Raw -Encoding utf8
+          $setupMatch = [regex]::Match($setup, 'AssemblyVersion\("(\d+\.\d+\.\d+)\.0"\)')
+          if (-not $setupMatch.Success -or $setupMatch.Groups[1].Value -ne $version) {
+            throw "Setup.cs AssemblyVersion does not match tag $tag."
+          }
           Write-Output "Version verified: $tag"
 
       - name: Check Python syntax
