@@ -6,10 +6,10 @@ using System.Windows.Forms;
 using System.Security.Principal;
 using System.Collections.Generic;
 using System.Linq;
-[assembly: AssemblyVersion("1.2.4.0")]
+[assembly: AssemblyVersion("1.2.5.0")]
 [assembly: AssemblyProduct("davinci1to4")]
 class Setup {
-    const string title = "达芬奇片段上色 v1.2.4";
+    const string title = "达芬奇片段上色 v1.2.5";
     static readonly string[] files = {"check.png", "export_batch.py", "subtitle_worker.py", "update.ps1", "达芬奇片段上色.py"};
     static void Install(string root) {
         string support = Path.Combine(root, "ResolveColorToolSupport");

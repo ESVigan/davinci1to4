@@ -21,10 +21,39 @@ except Exception:
 SUPPORT_DIR = os.path.join(SCRIPT_DIR, "ResolveColorToolSupport")
 EXPORT_HELPER = os.path.join(SUPPORT_DIR, "export_batch.py")
 SUBTITLE_HELPER = os.path.join(SUPPORT_DIR, "subtitle_worker.py")
+def candidate_roots(paths):
+    roots = []
+    for path in paths:
+        if not path or not isinstance(path, str) or not os.path.isabs(path):
+            continue
+        name = os.path.basename(path).lower()
+        if name == 'resolve.exe':
+            root = os.path.dirname(path)
+        elif name == 'resolvepython.exe':
+            root = os.path.dirname(os.path.dirname(path))
+        elif name == 'fusionscript.dll':
+            root = os.path.dirname(path)
+        else:
+            continue
+        root = os.path.normpath(root)
+        if root.casefold() not in [item.casefold() for item in roots]:
+            roots.append(root)
+    roots.append(os.path.join(os.environ.get('ProgramFiles', r'C:\Program Files'),
+                              'Blackmagic Design', 'DaVinci Resolve'))
+    return roots
+
+
 def resolve_runtime():
-    # Resolve hosts the panel in-process. sys.executable may instead identify
-    # the embedded interpreter, so query the Unicode process path first.
     paths = []
+    # The loaded scripting library is the strongest source on custom installs:
+    # it is the actual DLL this Resolve process is using.
+    for module_name in ('fusionscript', 'DaVinciResolveScript'):
+        module = sys.modules.get(module_name)
+        path = getattr(module, '__file__', None)
+        if not path:
+            path = getattr(getattr(module, '__spec__', None), 'origin', None)
+        if path:
+            paths.append(path)
     try:
         import ctypes
         buf = ctypes.create_unicode_buffer(32768)
@@ -34,34 +63,30 @@ def resolve_runtime():
     except (ImportError, AttributeError, OSError):
         pass
     paths.append(sys.executable)
-    root = None
-    for path in paths:
-        if not path or not os.path.isabs(path):
-            continue
-        name = os.path.basename(path).lower()
-        if name == 'resolve.exe':
-            root = os.path.dirname(path)
+    paths.append(os.environ.get('RESOLVE_SCRIPT_LIB'))
+    roots = candidate_roots(paths)
+    for root in roots:
+        python = os.path.join(root, 'ResolvePython', 'ResolvePython.exe')
+        lib = os.path.join(root, 'fusionscript.dll')
+        if os.path.isfile(python) and os.path.isfile(lib):
             break
-        if name == 'resolvepython.exe':
-            root = os.path.dirname(os.path.dirname(path))
-            break
-    if not root:
-        root = os.path.join(os.environ.get('ProgramFiles', r'C:\Program Files'),
-                            'Blackmagic Design', 'DaVinci Resolve')
-    python = os.path.join(root, 'ResolvePython', 'ResolvePython.exe')
-    lib = os.path.join(root, 'fusionscript.dll')
-    for file in (python, lib):
-        if not os.path.isfile(file):
-            raise RuntimeError('找不到达芬奇组件，请检查安装目录：' + file)
+    else:
+        raise RuntimeError('找不到达芬奇组件。请确认达芬奇安装完整，或反馈已检查位置：' + '；'.join(roots))
     env = os.environ.copy()
     env['RESOLVE_SCRIPT_LIB'] = lib
     env['PATH'] = root + os.pathsep + env.get('PATH', '')
+    scripting = os.path.join(os.environ.get('ProgramData', r'C:\ProgramData'), 'Blackmagic Design',
+                             'DaVinci Resolve', 'Support', 'Developer', 'Scripting')
+    modules = os.path.join(scripting, 'Modules')
+    if os.path.isdir(modules):
+        env['RESOLVE_SCRIPT_API'] = scripting
+        env['PYTHONPATH'] = modules + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
     return python, env
 
 
 def launch_worker(helper, job_file):
     python, env = resolve_runtime()
-    return subprocess.Popen([python, helper, job_file], cwd=SUPPORT_DIR, env=env,
+    return subprocess.Popen([python, helper, job_file], cwd=os.path.dirname(os.path.dirname(python)), env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
@@ -650,7 +675,7 @@ subtitle_page = ui.VGroup({"ID": "subtitle_page", "Weight": 1, "Spacing": 10}, [
               "StyleSheet": "color: #9f9f9f; background: transparent;"}),
 ])
 
-PLUGIN_VERSION = "1.2.4"
+PLUGIN_VERSION = "1.2.5"
 
 
 def make_tabs(active):
