@@ -608,7 +608,7 @@ subtitle_page = ui.VGroup({"ID": "subtitle_page", "Weight": 1, "Spacing": 10}, [
               "StyleSheet": "color: #9f9f9f; background: transparent;"}),
 ])
 
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.2.1"
 
 
 def make_tabs(active):

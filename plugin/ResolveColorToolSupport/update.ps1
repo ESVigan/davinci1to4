@@ -14,7 +14,7 @@
     - 只下载、不解压、不运行下载内容。
 
 .PARAMETER CurrentVersion
-    当前已安装版本号，默认 1.2.0。
+    当前已安装版本号，默认 1.2.1。
 
 .PARAMETER ResultPath
     结果 JSON 的写入路径（原子写入，UTF-8 无 BOM）。
@@ -25,11 +25,11 @@
     要下载的版本号。省略则只检查不下载；填写时需满足上面的守卫条件。
 
 .EXAMPLE
-    .\update.ps1 -CurrentVersion 1.2.0 -ResultPath .\update-result.json
+    .\update.ps1 -CurrentVersion 1.2.1 -ResultPath .\update-result.json
     只检查是否有新版本。
 
 .EXAMPLE
-    .\update.ps1 -CurrentVersion 1.2.0 -ResultPath .\update-result.json -DownloadVersion 1.2.1
+    .\update.ps1 -CurrentVersion 1.2.1 -ResultPath .\update-result.json -DownloadVersion 1.2.1
     若 1.2.1 是最新正式版则下载并校验。
 
 .NOTES
@@ -38,7 +38,7 @@
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string]$CurrentVersion = '1.2.0',
+    [string]$CurrentVersion = '1.2.1',
 
     [Parameter(Mandatory = $true)]
     [string]$ResultPath,
@@ -136,7 +136,31 @@ function Complete-Result([string]$State, [string]$Version, [string]$Message, [st
 }
 
 function Get-Release([string]$Url) {
-    return Invoke-RestMethod -Uri $Url -Headers $ApiHeaders -Method Get -UseBasicParsing -TimeoutSec 60
+    try {
+        return Invoke-RestMethod -Uri $Url -Headers $ApiHeaders -Method Get -UseBasicParsing -TimeoutSec 15
+    } catch {
+        # Shared networks often exhaust the anonymous API quota. The official
+        # release page also exposes the tag and GitHub-generated asset digest.
+        $base = 'https://github.com/ESVigan/davinci1to4/releases'
+        $page = Invoke-WebRequest -UseBasicParsing -Uri "$base/latest" -TimeoutSec 25
+        $uri = $page.BaseResponse.ResponseUri
+        if (!$uri) { $uri = $page.BaseResponse.RequestMessage.RequestUri }
+        if ($uri.AbsoluteUri -cnotmatch ('^' + [regex]::Escape($base) + '/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$')) { throw '发布地址异常' }
+        $tag = $Matches[1]
+        $name = "davinci1to4-$tag.zip"
+        $link = "$base/download/$tag/$name"
+        $assets = @()
+        if ($DownloadVersion) {
+            $html = (Invoke-WebRequest -UseBasicParsing -Uri "$base/expanded_assets/$tag" -TimeoutSec 25).Content
+            foreach ($row in ($html -split '</li>')) {
+                if ($row.Contains('href="' + ([uri]$link).AbsolutePath + '"') -and $row -match 'sha256:[a-f0-9]{64}') {
+                    $assets = @(@{name=$name; browser_download_url=$link; digest=$Matches[0]})
+                    break
+                }
+            }
+        }
+        return @{tag_name=$tag; assets=$assets; draft=$false; prerelease=$false}
+    }
 }
 
 function Download-File([string]$Url, [string]$OutFile) {
